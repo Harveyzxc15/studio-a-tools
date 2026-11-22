@@ -2,8 +2,8 @@
 
 2026-11-17 起使用者停掉 EPB 直查，改手動匯出（auto-memory epb_gui_export_source）。
 金額口徑同 load_from_epb：NET＝淨銷售金額(未稅)＋淨銷售稅額（poslinev line_total_net＋line_tax）。
-成交筆數：匯出沒有原單號，txn 的 原單日期 留空（已知 −0.13%，使用者 11/17 接受）。
-只回傳 DataFrame 給引擎算門市彙總；員工名稱不讀（只留員工代碼，SA999 禮券回補判定要用）。
+成交筆數：匯出沒有原單號，純退貨單（銷退單號不在銷售／尾款單號裡）一律扣（已知 −0.13%，使用者 11/17 接受）。
+只回傳 DataFrame 給引擎算門市彙總；員工名稱預設不讀（只留員工代碼）；WITH_NAMES=True 才從匯出檔補姓名（週報產生器用）。
 """
 import datetime as dt
 import glob
@@ -51,6 +51,39 @@ def _read(path):
         if old != cache:
             old.unlink()
     return df
+
+
+WITH_NAMES = False      # 週報產生器要印員工姓名才開；其他（盲測等會給 Claude 看的）維持只用員工代碼
+
+
+def _names(path):
+    """一個匯出檔的 {員工代碼: 員工名稱}；另存 json 快取（不混進主快取 csv）。"""
+    import json
+    path = Path(path)
+    st = path.stat()
+    cache = CACHE / f'{path.stem}__{st.st_size}_{int(st.st_mtime)}.names.json'
+    if cache.exists():
+        return json.loads(cache.read_text(encoding='utf-8'))
+    ws = openpyxl.load_workbook(path, read_only=True).worksheets[0]
+    ws.reset_dimensions()
+    out, idx = {}, None
+    for r in ws.iter_rows(values_only=True):
+        if idx is None:
+            if sum(x not in (None, '') for x in r) >= 20:
+                hdr = [str(x).strip() if x is not None else '' for x in r]
+                if '員工名稱' not in hdr:
+                    return {}
+                idx = (hdr.index('員工代碼'), hdr.index('員工名稱'))
+            continue
+        code, name = (str(r[i]).strip() if r[i] is not None else '' for i in idx)
+        if code and name:
+            out[code] = name
+    CACHE.mkdir(parents=True, exist_ok=True)
+    cache.write_text(json.dumps(out, ensure_ascii=False), encoding='utf-8')
+    for old in CACHE.glob(f'{glob.escape(path.stem)}__*.names.json'):
+        if old != cache:
+            old.unlink()
+    return out
 
 
 def meta(path):
@@ -205,11 +238,19 @@ def load(paths, start, end, store_codes=None):
         '品牌代碼': numc('品牌代碼'),
         '地點代碼': raw['門市代碼'],
     }).reset_index(drop=True)
+    if WITH_NAMES:
+        names = {}
+        for p in _paths(paths):
+            names.update(_names(p))
+        df['員工名稱'] = df['員工代碼'].map(names).fillna(df['員工代碼'])
     df['NET'] = df['銷售金額(含稅)'] + df['銷退金額']
     tt = {'銷售': 'A', '尾款': 'H', '銷退': 'E'}
     t = df[df['交易類型'].isin(tt)].assign(日期=df['單據日期'].dt.strftime('%Y-%m-%d'))
+    # 退貨只算「純退貨單」（銷退單號不在銷售／尾款單號裡）；原單日期設成當天 → txn_count 會扣掉
+    sold = set(t.loc[t['交易類型'] != '銷退', '單據代碼'])
+    t = t[(t['交易類型'] != '銷退') | ~t['單據代碼'].isin(sold)]
     txn = (t.groupby(['地點代碼', '日期', '交易類型'])['單據代碼'].nunique().rename('張數').reset_index())
     txn['交易類型'] = txn['交易類型'].map(tt)
-    txn['原單日期'] = ''
+    txn['原單日期'] = txn['日期'].where(txn['交易類型'] == 'E', '')
     df.attrs['txn'] = txn[['地點代碼', '日期', '交易類型', '原單日期', '張數']]
     return df

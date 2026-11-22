@@ -137,7 +137,14 @@ def _patch_engine(eng):
     def load_txn_from_epb(start_date, end_date, store_codes, org_id='01'):
         return load_from_epb(start_date, end_date, store_codes).attrs['txn']
 
-    eng.load_from_epb, eng.load_txn_from_epb = load_from_epb, load_txn_from_epb
+    # 機種週別台數的新機列名原本查 EPB stkcat6；改查 11/17 前 EPB 版週報收集的對照表，查不到由引擎退回品名
+    import json
+    names = json.loads((Path(__file__).with_name('cat6_names.json')).read_text(encoding='utf-8'))
+
+    def _cat6_names(ids):
+        return {float(i): names[str(int(i))] for i in ids if i == i and str(int(i)) in names}
+
+    eng.load_from_epb, eng.load_txn_from_epb, eng._cat6_names = load_from_epb, load_txn_from_epb, _cat6_names
     return eng
 
 
