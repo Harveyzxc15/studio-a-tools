@@ -15,7 +15,8 @@
   MySetup             Apple Personal Setup 信件（warranty_report_all.scan_mysetup）＋週報 Excel 服務費
   3PP 搭售統計        dss_rebuild_from_epb（EPB 重建 DSS 3PP）
   維修 營收／圖表      repair_report（EPB）
-  手填（黃底）         維修預約、SACare 整機搭售、CSAT —— 來源是週二才寄的維修週報
+  手填（黃底）         維修預約、CSAT —— 來源是週二才寄的維修週報
+  AppleCare 加保表     Google 試算表「各區搭售率／2026y AC+ 搭售」（讀不到才黃底手填）
 """
 import argparse
 import calendar
@@ -99,6 +100,7 @@ def configure(region):
 
 
 YELLOW = [65535, 62000, 30000]
+BLACK = [0, 0, 0]                 # 維修頁 AppleCare 表原本的底色
 MONTH_ZH = ['', '一月', '二月', '三月', '四月', '五月', '六月', '七月', '八月', '九月', '十月', '十一月', '十二月']
 DEVICES = [('CPU', 'CPU'), ('iPhone', 'iPhone'), ('iPad', 'iPad'), ('Watch', 'Watch'), ('Airpods', 'AirPods')]
 
@@ -544,6 +546,46 @@ def key_item_units(P, cond):
 
 
 # ═════════════════════════ 維修中心 ═════════════════════════
+# 維修頁 AppleCare 加保表：Google 試算表「各區搭售率」分頁「2026y AC+ 搭售」（使用者 2026-11-23 指定；
+# W07 回算與使用者手填 18 格全同）。符合加保數量＝「iOS 取機數」、Apple Care+ 數量＝「AC+365 銷售數」，每天一欄（M/D）。
+AC_SHEET = ('1tg0uRxygMSQ2n_4I_mmJWk1fMRUdq-ipN6-UMrXxt2Q', 1744728553)
+AC_KEY = Path.home() / '.config' / 'studioa' / 'forecast-service-account.json'
+
+
+def applecare(P):
+    """{維修點代碼: ((本週, 本月累積, 上月同期 的符合加保數量), (同三期 AC+ 數量))}。"""
+    import gspread
+    import repair_report as rr
+    pr = rr.calc_periods(P.wk_end)
+    periods = [pr['本週'], pr['本月累積'], pr['上月同期']]
+    sh = gspread.service_account(filename=str(AC_KEY)).open_by_key(AC_SHEET[0])
+    rows = next(w for w in sh.worksheets() if w.id == AC_SHEET[1]).get_all_values()
+
+    def block(title):
+        i = next(k for k, r in enumerate(rows) if r[0] == title and r[1] == '1/1')
+        hdr = rows[i]
+        out = {}
+        for r in rows[i + 1:]:
+            if not r[0] or r[0] == '總計':
+                break
+            out[r[0][:3]] = {hdr[j]: r[j] for j in range(1, len(hdr)) if hdr[j]}
+        return out
+
+    def total(blk, sid, a, b):
+        n, d = 0, a
+        while d <= b:
+            v = blk[sid].get(f'{d.month}/{d.day}', '')
+            if v == '':
+                raise ValueError(f'{sid} {d:%m/%d} 沒有數字')
+            n += int(v)
+            d += timedelta(days=1)
+        return n
+
+    ios, acp = block('iOS 取機數'), block('AC+365 銷售數')
+    return {sid: (tuple(total(ios, sid, a, b) for a, b in periods), tuple(total(acp, sid, a, b) for a, b in periods))
+            for sid in R['repair'].values()}
+
+
 def repair(P):
     import repair_report as rr
     periods = rr.calc_periods(P.wk_end)
@@ -1010,10 +1052,16 @@ def build_ops(P, D, data, chart_files):
                 for r in range(1, 6):
                     assert cell(t, r, 0) == plab[r - 1]
                     ops.set(sl, t, r, 1, res.get(sid, {}).get(plab[r - 1], {}).get(rk[a], 0))
-            if a == 'SACare 整機搭售' and not sl.get('skipped'):
+            # 表頭使用者已改名「AppleCare」（北二「Apple Care」）；舊名沒對到時上週手填的數字會原樣留到本週（W08 發現）
+            if a in ('SACare 整機搭售', 'AppleCare', 'Apple Care') and not sl.get('skipped'):
+                got = (data.get('applecare') or {}).get(sid)
                 for r in (1, 2):
-                    for c in (1, 2, 3):
-                        ops.set(sl, t, r, c, '', bg=YELLOW)
+                    for c in (1, 2, 3):          # 讀到試算表就填（底色黑），讀不到才清空標黃底手填
+                        ops.set(sl, t, r, c, got[r - 1][c - 1] if got else '', bg=BLACK if got else YELLOW)
+                for c in (1, 2, 3):              # 搭售率列應是公式；寫死的值（W08 士林上月同期 0%）補成公式
+                    if t['rows'] > 3 and not is_formula(t, 3, c):
+                        col = 'ABCD'[c]
+                        ops.set(sl, t, 3, c, f'={col}3/{col}2', bg=BLACK)
         title = ' '.join(x['t'] for x in sl['texts'])
         kind = '3pp' if '3PP營業收入' in title else ('repair' if '保外維修收入' in title else None)
         if kind and sid and not sl.get('skipped'):
@@ -1242,6 +1290,12 @@ def main():
                 data['key_items'][item] = key_item_units(P, KEY_ITEMS[item])
     log('維修中心…')
     data['repair'] = repair(P)
+    try:
+        data['applecare'] = applecare(P)
+        log('AppleCare 加保表（Google 試算表）：' + '、'.join(f'{k} {v[0][0]}/{v[1][0]}' for k, v in data['applecare'].items()))
+    except Exception as e:
+        data['applecare'] = None
+        warn(f'AppleCare 加保表沒讀到 Google 試算表（{str(e)[:80]}），已清空標黃底請手填')
 
     files = make_charts(P, data, work)
     ops = build_ops(P, D, data, files)
@@ -1290,7 +1344,9 @@ def main():
     except Exception as e:
         warn(f'追蹤帳本沒有產生（{str(e)[:80]}），寫評語時請自己對照上週定稿')
     repairs = '、'.join(k.replace('維修', '') for k in R['repair'])
-    manual = ['維修中心預約', f'SACare 整機搭售（{repairs} 3PP 頁）', '維修滿意度 CSAT']
+    manual = ['維修中心預約', '維修滿意度 CSAT']
+    if not data.get('applecare'):
+        manual.insert(1, f'AppleCare 加保表（{repairs} 3PP 頁）')
     if R['headcount'] != 'schedule' or R.get('headcount_fallback'):
         manual.insert(0, '業績總表「本週銷售人數」（暫填本週有銷售的人數）')
     state = {'region': REGION, 'label': P.full, 'deck': str(target), 'material': str(mat), 'xlsx': str(xlsx),

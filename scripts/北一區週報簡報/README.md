@@ -47,7 +47,8 @@ python3 fill_comments.py 27Q1W03 --pdf-only # 手改簡報後只重新匯出 PDF
 | MySetup | `warranty_report_all.scan_mysetup`（Personal Setup 信）；主機總數、服務費＝週報 Excel「本週其他細項」 |
 | 3PP 搭售統計 | `dss_rebuild_from_epb`；每月第一週自動在 Total 下插上個月整月列 |
 | 維修營收表、圖 | `repair_report`（EPB 士林 110、羅東 121） |
-| **黃底手填** | 維修中心預約、SACare 整機搭售、CSAT —— 來源是週二才寄的維修週報（Mike 的 ASP 週報、士林維修週報） |
+| **黃底手填** | 維修中心預約、CSAT —— 來源是週二才寄的維修週報（Mike 的 ASP 週報、士林維修週報） |
+| **AppleCare 加保表** | 自動讀 Google 試算表「各區搭售率」分頁「2026y AC+ 搭售」（服務帳號 forecast-service-account.json）；讀不到才清空黃底手填 |
 
 ## 已知差異（2026-10-13 驗證 27Q1W02）
 - 3PP：EPB 重建對 DSS 匯出 83/90 格相同；差異都是職業 88/99 公司戶「銷售→銷退→訂金→分期交貨」的單，DSS 有算、重建排除。樣本少，不調規則。
