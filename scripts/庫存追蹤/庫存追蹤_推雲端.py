@@ -91,8 +91,8 @@ def in_list(values):
 
 
 def fetch(codes, today):
-    if OFFLINE:
-        today = min(today, O.covered_until())
+    # 期間起點照真正的今天；匯出檔模式迄日只到匯出檔最後一天（月初匯出檔還沒到，本月就是空的，不拿上個月充數）
+    end = min(today, O.covered_until()) if OFFLINE else today
     d1 = today.replace(day=1)
     tw = today - timedelta(days=(today.weekday() + 1) % 7)   # 週＝週日～週六
     lw, lw_end = tw - timedelta(days=7), tw - timedelta(days=1)
@@ -108,14 +108,16 @@ def fetch(codes, today):
         q = int(float(r['Q'] or 0))
         if q:
             out[r['STK_ID']]['stock'][r['STORE_ID'][2:]] = q
+    # SQL 裡的日期都不超過迄日隔天：結果不變（WHERE 已擋在迄日），匯出檔模式的涵蓋檢查也才不會把月初當成要查的日子
+    cap = lambda d: min(d, end + timedelta(days=1))
     for r in run_sql(f"SELECT l.shop_id, l.stk_id,"
-                     f" SUM(CASE WHEN l.doc_date>=TO_DATE('{d1}','YYYY-MM-DD') THEN l.stk_qty ELSE 0 END) mtd,"
-                     f" SUM(CASE WHEN l.doc_date>=TO_DATE('{lw}','YYYY-MM-DD') AND l.doc_date<TO_DATE('{tw}','YYYY-MM-DD') THEN l.stk_qty ELSE 0 END) lw,"
-                     f" SUM(CASE WHEN l.doc_date>=TO_DATE('{tw}','YYYY-MM-DD') THEN l.stk_qty ELSE 0 END) tw"
+                     f" SUM(CASE WHEN l.doc_date>=TO_DATE('{cap(d1)}','YYYY-MM-DD') THEN l.stk_qty ELSE 0 END) mtd,"
+                     f" SUM(CASE WHEN l.doc_date>=TO_DATE('{cap(lw)}','YYYY-MM-DD') AND l.doc_date<TO_DATE('{cap(tw)}','YYYY-MM-DD') THEN l.stk_qty ELSE 0 END) lw,"
+                     f" SUM(CASE WHEN l.doc_date>=TO_DATE('{cap(tw)}','YYYY-MM-DD') THEN l.stk_qty ELSE 0 END) tw"
                      f" FROM poslinev_bi l WHERE l.org_id='01' AND l.trans_type IN ('A','E','H')"
                      f" AND l.shop_id IN {in_list(STORES)} AND l.stk_id IN {ids}"
-                     f" AND l.doc_date>=TO_DATE('{since}','YYYY-MM-DD')"
-                     f" AND l.doc_date<TO_DATE('{today + timedelta(days=1)}','YYYY-MM-DD')"
+                     f" AND l.doc_date>=TO_DATE('{cap(since)}','YYYY-MM-DD')"
+                     f" AND l.doc_date<TO_DATE('{end + timedelta(days=1)}','YYYY-MM-DD')"
                      f" GROUP BY l.shop_id, l.stk_id"):
         store = r['SHOP_ID'].zfill(3)              # shop_id 是數字型，回來沒補零
         for key in ('mtd', 'lw', 'tw'):
@@ -125,7 +127,8 @@ def fetch(codes, today):
     missing = [] if OFFLINE else [c for c in codes if not out[c]['name']]
     for c in missing:                              # 主檔查無＝代碼打錯，不推空殼
         del out[c]
-    return {'range': {'mtd': [str(d1), str(today)], 'lw': [str(lw), str(lw_end)], 'tw': [str(tw), str(today)]},
+    span = lambda a, b: [str(a), str(min(b, end)) if min(b, end) >= a else '還沒有匯出檔']
+    return {'range': {'mtd': span(d1, today), 'lw': span(lw, lw_end), 'tw': span(tw, today)},
             'codes': out, 'missing': missing, **({'no_stock': True} if OFFLINE else {})}
 
 
