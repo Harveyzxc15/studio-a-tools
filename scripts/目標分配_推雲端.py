@@ -36,6 +36,15 @@ HUB_REPO = os.path.expanduser('~/sa_north_hub')
 # 內網目標網站（公司網路，要連 VPN）。上傳沒有另外認證；查詢 action=query 不給 store_id 會回全部店
 INTRANET_URL = os.environ.get('INTRANET_URL', 'http://192.168.1.186/dssAutoMail/targetMapHandle.php')
 
+# 匯出檔模式（2026-11-23）：EPB_OFFLINE=1 就不連 EPB，同一句 SQL 改在 EPBrowser 手動匯出檔建的 SQLite 上跑
+# （~/工具中心/匯入/EPB匯出，auto-memory epb_gui_export_source）。做不出來的：鑽石／白金會員消費額（沒有 cust_id）。
+OFFLINE = os.environ.get('EPB_OFFLINE') == '1'
+if OFFLINE:
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '核對'))
+    import epb_offline as O
+    O._guard()                          # 任何 EPB Java 橋接子程序都擋掉
+    F.run_epb = O.run_epb_df
+
 # 台數欄名：本機腳本的鍵 → 雲端資料表的欄
 QTY_MAP = [('cpu', 'q_cpu'), ('mini', 'q_mini'), ('ipad', 'q_ipad'),
            ('ipadmini', 'q_ipad_mini'), ('ipadpro', 'q_ipad_pro'),
@@ -112,6 +121,8 @@ def query_high_end(target_month, locs):
     start = f'{y - 1}-{m:02d}-01'
     lm_y, lm_m = (y, m - 1) if m > 1 else (y - 1, 12)
     lm_start = f'{lm_y}-{lm_m:02d}-01'
+    if OFFLINE:
+        end = O.clip_end(end)
     base, base_lm = F.base_where(start, end, locs), F.base_where(lm_start, end, locs)
     iphone60 = "l.cat4_id=4004 and l.stk_qty<>0 and abs(l.line_total_aftdisc/l.stk_qty)>=60000"
 
@@ -135,6 +146,8 @@ def query_high_end(target_month, locs):
         sum(case when tot>=70000 then 1 else 0 end) n70
         from (select l.loc_id, l.doc_id, sum(l.line_total_aftdisc) tot from enqsales_bi l
               where {base} group by l.loc_id, l.doc_id) group by loc_id"""), ['n100', 'n70'])
+    if OFFLINE:                         # 匯出檔沒有 cust_id → 會員等級做不出來，不帶這兩欄（雲端保留原值）
+        return result
     merge(F.run_epb(f"""select l.loc_id,
         round(sum(case when v.class_id='03' then l.line_total_aftdisc else 0 end)) diamond_amt,
         round(sum(case when v.class_id='02' then l.line_total_aftdisc else 0 end)) platinum_amt
@@ -177,6 +190,8 @@ def push(ym, rows):
 
 def use_lib_bridge():
     """launchd 讀不到 ~/Desktop（TCC），改用 ~/工具中心/lib 那份 EPBReportQuery（第一個參數是 EPB 根目錄）。"""
+    if OFFLINE:
+        return
     import io as _io
     import subprocess
     import pandas as pd
@@ -327,13 +342,56 @@ def reachable(address, timeout=1.5):
         return False
 
 
+# mini 不是 git 同步、改了要 scp：心跳回報這些檔的 sha256，雲端比對各主機版本，不一樣就在同步狀態頁標紅並通知
+SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
+WATCHED_SCRIPTS = ['目標分配_推雲端.py', '目標分配_填業績.py', '日報_推雲端.py', '店長KPI_推雲端.py',
+                   '庫存追蹤/庫存追蹤_推雲端.py', 'PQI兌換/PQI兌換_推雲端.py', '組合套餐/組合套餐_推雲端.py',
+                   '3PP搭售率/3PP預警_推雲端.py', 'dss_rebuild_from_epb.py', '年終衝刺/年終衝刺_推雲端.py']
+ALERT_WEBHOOK = os.path.expanduser('~/.config/studioa/sync_alert_discord_webhook.txt')
+
+
+def script_hashes():
+    import hashlib
+    files = [(name, os.path.join(SCRIPTS_DIR, name)) for name in WATCHED_SCRIPTS]
+    files.append(('sa_north_hub/stores.py', os.path.join(HUB_REPO, 'stores.py')))
+    out = {}
+    for name, path in files:
+        try:
+            with open(path, 'rb') as handle:
+                out[name] = hashlib.sha256(handle.read()).hexdigest()
+        except OSError:
+            pass
+    return out
+
+
+def send_alerts(alerts):
+    """雲端說要通知的事 → 發 Discord，成功才回 ack；沒設 webhook 就不發（同步狀態頁會一直顯示「待發送」）。"""
+    if not alerts or not os.path.exists(ALERT_WEBHOOK):
+        return
+    with open(ALERT_WEBHOOK, encoding='utf-8') as handle:
+        url = handle.read().strip()
+    text = '\n'.join(['**📡 北區工作台同步通知**'] + [f"• {a['text']}" for a in alerts]
+                     + [f'看狀態：{HUB_URL}/system'])
+    request = urllib.request.Request(url, data=json.dumps({'content': text[:1950]}).encode('utf-8'), method='POST',
+                                     headers={'Content-Type': 'application/json', 'User-Agent': 'sa-north-hub-sync'})
+    with urllib.request.urlopen(request, timeout=20):
+        pass
+    hub_request('/api/agent/alert-ack', {'keys': [a['key'] for a in alerts]})
+    print(f'[{datetime.now():%Y-%m-%d %H:%M}] 已發同步通知 {len(alerts)} 則', flush=True)
+
+
 def heartbeat():
     """跟雲端報到（同步狀態頁的燈號），回傳 (EPB 連得到嗎, 雲端說缺哪天的日報, 日報頁按了「手動更新」的日期,
-    店長 KPI 要（重）推的月份)。"""
+    店長 KPI 要（重）推的月份)。回應裡有要通知的事就順便發 Discord。"""
     checks = {'epb': reachable(EPB_HOST), 'intranet': reachable(INTRANET_HOST)}
-    status, body = hub_request('/api/agent/heartbeat', {'host': host_name(), 'checks': checks})
+    status, body = hub_request('/api/agent/heartbeat', {'host': host_name(), 'checks': checks,
+                                                        'standby': STANDBY, 'scripts': script_hashes()})
     reply = json.loads(body) if status == 200 else {}
-    return (checks['epb'], reply.get('daily_missing'), reply.get('daily_refresh') or [],
+    try:
+        send_alerts(reply.get('alerts'))
+    except Exception as error:
+        print(f'[{datetime.now():%Y-%m-%d %H:%M}] ⚠️ 同步通知沒發出去：{str(error)[:200]}', flush=True)
+    return (checks['epb'] or OFFLINE, reply.get('daily_missing'), reply.get('daily_refresh') or [],
             reply.get('manager_kpi') or [])
 
 
@@ -352,7 +410,7 @@ def catch_up_daily(missing):
         json.dump({'date': missing, 'at': time.time()}, handle)
     stamp = f'{datetime.now():%Y-%m-%d %H:%M}'
     print(f'[{stamp}] 補推門市日報 {missing}', flush=True)
-    result = subprocess.run([sys.executable, DAILY_SCRIPT, missing], capture_output=True, text=True,
+    result = subprocess.run([sys.executable, '-W', 'ignore', DAILY_SCRIPT, missing], capture_output=True, text=True,
                             timeout=20 * 60, env={**os.environ, 'LAUNCHD': '1'})
     print((result.stdout + result.stderr).strip()[-500:], flush=True)
 
@@ -361,7 +419,7 @@ def refresh_daily(day):
     """日報頁按了「手動更新」：重查重推那一天；推成功雲端就清旗標，失敗旗標留著、15 分鐘後雲端作廢。"""
     import subprocess
     print(f'[{datetime.now():%Y-%m-%d %H:%M}] 手動更新門市日報 {day}', flush=True)
-    result = subprocess.run([sys.executable, DAILY_SCRIPT, day], capture_output=True, text=True,
+    result = subprocess.run([sys.executable, '-W', 'ignore', DAILY_SCRIPT, day], capture_output=True, text=True,
                             timeout=20 * 60, env={**os.environ, 'LAUNCHD': '1'})
     print((result.stdout + result.stderr).strip()[-500:], flush=True)
 
@@ -419,13 +477,13 @@ def poll():
         except Exception as error:
             print(f'[{datetime.now():%Y-%m-%d %H:%M}] ⚠️ 補推日報出錯：{str(error)[:200]}', flush=True)
     kpi_due = standby_ready('manager_kpi', kpi_due)
-    if epb_ok:
+    if epb_ok and not OFFLINE:                # 店長 KPI 還沒改成讀匯出檔
         for ym in kpi_due:
             try:
                 push_manager_kpi(ym)
             except Exception as error:
                 print(f'[{datetime.now():%Y-%m-%d %H:%M}] ⚠️ 店長 KPI 出錯：{str(error)[:200]}', flush=True)
-    if not pending:
+    if not pending or not epb_ok:             # EPB 連不到（VPN 斷了）就不查，旗標留著，連上那一輪再做
         return
     use_lib_bridge()
     for target_month in pending:
@@ -457,6 +515,11 @@ def run(target_month):
     ids = store_ids()
     locs = F.NORTH1 + F.NORTH2          # 北一北二一起查，雲端兩區共用同一張 epb_monthly
     for ym, date_range, label in ((ly_ym, ly_range, ly_label), (lm_ym, lm_range, lm_label)):
+        if OFFLINE:                     # 進行中的月份只算到匯出檔最後一天
+            date_range = (date_range[0], O.clip_end(date_range[1]))
+            if date_range[1] <= date_range[0]:
+                print(f'  ⚠️ {label} 匯出檔還沒有資料，跳過')
+                continue
         print(f'查 EPB {label} …')
         data = F.query(*date_range, locs)
         sacare, unmatched = F.query_sacare(*date_range, F.base_where(*date_range, locs))

@@ -12,6 +12,7 @@ sa-north-hub 的 /daily 頁照日報格式把 13 店並排。
   Apple 主機／Apple 配件／3PP／AC+ 金額＝cat3 3001／3002／3003、cat4 4969 的 A+E+G+J（J 用實退訂金）
   成交筆數＝銷售單＋訂單出貨－退貨單，退貨單只扣「原單也在同一期間」的
   台數、保固套數＝A+E+H 數量（AC+ cat6 6524-6529、SA Care cat6 6533-6537）
+  禮券 voucher＝cat6 6884／6888 的 A+E 金額（正負相抵，月底回補後歸零），給目標訂定頁算含禮券進度
   SA Care 金額＝BIPOS_VIEW_BI cat3 3012／cat2 2002 的 A/E/H 數量 × 價目表（EPB 金額是 0）
   毛利＝BI「06／07／08-日報 毛利額 含稅（排除銀聯）」，Apple 另外扣掉 AC+（日報 Apple 毛利不含 AC+）
   AC+ 毛利＝營業額 − 標準成本×1.05（成本隔天才補上，所以當天推的會偏高，月累積會自己修正）
@@ -98,9 +99,14 @@ def query_sell(d1, d2):
         'ipad': q("cat4_id in ('4005','4006','4041')"),
         'iphone': q("cat4_id='4004'"), 'watch': q("cat4_id='4038'"),
         'air': q("cat4_id='4014' and cat6_id<>'6070' and cat3_id='3002'"),
+        # 禮券（即享券 6888、墨攻券 6884）折抵：門市收券是負值，月底 SA999 回補等額正值進零售營業額。
+        # 留正負號加總：回補前＝還沒補回的金額（負），回補後自己歸零，所以「含禮券業績」＝總營業額 − voucher
+        'voucher': "sum(case when trans_type in ('A','E') and cat6_id in ('6884','6888') then line_total_aftdisc else 0 end)",
     }
     for cat, (acpp, sac) in WARRANTY.items():
-        cols[f'{cat}_w'] = q(f"cat6_id in ('{acpp}','{sac}')")
+        # 日報不算 AirPods 那格裡的 HomePod AC+，也不算「Apple Care+ … 維修費」（北二 10 月對過）
+        cols[f'{cat}_w'] = q(f"cat6_id in ('{acpp}','{sac}') and nvl(name,' ') not like '%HomePod%' "
+                             "and nvl(name,' ') not like '%維修費%'")
     sql = ("select loc_id, to_char(doc_date,'YYYY-MM-DD') d, "
            + ', '.join(f'{v} {k}' for k, v in cols.items())
            + f" from enqsales_bi where org_id='01' and loc_id in ({LOC_IN}) and {_date_range(d1, d2)}"
@@ -111,6 +117,8 @@ def query_sell(d1, d2):
 
 def query_margin(d1, d2):
     """ttl 分頁：總／Apple／3PP 毛利的營收與成本（BIPOS_VIEW_BI，四捨五入留到期間加總後）。"""
+    if P.OFFLINE:                       # 匯出檔沒有 unit_price／unit_cost，毛利不推（雲端顯示 —）
+        return {}
     price = "decode(trans_type,'G',0,'I',0,'J',0,'K',0,qty*unit_price)"
     cost = "decode(trans_type,'G',0,'I',0,'J',0,'K',0,qty*unit_cost)*1.05"
     conds = {
@@ -132,6 +140,8 @@ def query_margin(d1, d2):
 
 def query_acpp_margin(d1, d2):
     """ttl 分頁 acp：AC+ 營業額 − 標準成本×1.05（std_cost 隔天才補，當天推的會偏高）。"""
+    if P.OFFLINE:                       # 匯出檔沒有 std_cost
+        return {}
     keep = "decode(trans_type,'G',0,'I',0,'J',0,'K',0,"
     sql = ("select loc_id, to_char(doc_date,'YYYY-MM-DD') d, "
            f"sum({keep}line_total_aftdisc)) acp_p, sum({keep}stk_qty*std_cost))*1.05 acp_c "
@@ -172,7 +182,7 @@ def query_tradein(d1, d2):
     """tradein 分頁：舊換新台數（BI「日報舊換新檢核」：cat6 6990、排除折抵金額品項、A/E/H 數量）。
     回收品在 EPB 是負數量，日報顯示成正的台數，所以取負號。"""
     sql = ("select loc_id, to_char(doc_date,'YYYY-MM-DD') d, "
-           "-sum(decode(trans_type,'A',stk_qty,'E',stk_qty,'H',stk_qty,0)) tradein "
+           "-sum(case when trans_type in ('A','E','H') then stk_qty else 0 end) tradein "
            f"from poslinev_bi where org_id='01' and loc_id in ({LOC_IN}) and {_date_range(d1, d2)} "
            "and cat6_id='6990' and name not like '%折抵金額%' group by loc_id, to_char(doc_date,'YYYY-MM-DD')")
     return _by_day(F.run_epb(sql), ['tradein'])
@@ -183,7 +193,21 @@ def query_txn(d1, d2):
 
     13 店 10/1、10/2 對過：退前幾天賣的單，今日不扣；月累積則只要原單在本月就扣。
     所以這裡不先加總，回傳每天 A＋H 張數與每張退貨單的原單日期，期間加總時再判斷。
+    匯出檔模式沒有 posmas／原單號：純退貨單（單號不在銷售、尾款單裡）一律當天扣（已知約 −0.13%，使用者 11/17 接受）。
     """
+    if P.OFFLINE:
+        sql = ("select shop_id loc_id, to_char(doc_date,'YYYY-MM-DD') d, trans_type tt, count(distinct doc_id) n "
+               f"from poslinev_bi where shop_id in ({LOC_IN}) and {_date_range(d1, d2)} and (trans_type in ('A','H') "
+               "or (trans_type='E' and doc_id not in (select doc_id from poslinev_bi where trans_type in ('A','H')))) "
+               "group by shop_id, to_char(doc_date,'YYYY-MM-DD'), trans_type")
+        sales, returns = {}, []
+        for _, r in ([] if (df := F.run_epb(sql)) is None else df.iterrows()):
+            key = (str(r['LOC_ID']).strip(), str(r['D'])[:10])
+            if r['TT'] == 'E':
+                returns.append((*key, key[1], int(_num(r['N']))))
+            else:
+                sales[key] = sales.get(key, 0) + int(_num(r['N']))
+        return sales, returns
     sql = ("select loc_id, to_char(doc_date,'YYYY-MM-DD') d, trans_type tt, "
            "case when trans_type='E' then substr(ref_doc_id, instr(ref_doc_id,'-',1,2)+1, 8) end ref_d, "
            f"count(*) n from posmas where org_id='01' and loc_id in ({LOC_IN}) and {_date_range(d1, d2)} "
@@ -238,7 +262,7 @@ def summarize(daily, d1, d2):
         t = totals.get(loc, {})
         g = lambda k: t.get(k, 0.0)
         row = {k: round(v) for k, v in t.items() if not k.endswith(('_p', '_c'))}
-        for key in ('gm_total', 'gm_apple', 'gm_tpp', 'acp'):
+        for key in () if P.OFFLINE else ('gm_total', 'gm_apple', 'gm_tpp', 'acp'):   # 匯出檔沒有毛利
             row[key] = round(g(f'{key}_p')) - round(g(f'{key}_c'))
         out[loc] = row
     return out
@@ -312,7 +336,8 @@ def main():
     try:
         data, unmatched = compute(day)
     except Exception as error:
-        report_failure(day, f'查 EPB 失敗（沒連 VPN？）：{str(error).splitlines()[0][:200]}')
+        why = '讀匯出檔失敗（匯出檔還沒放進來？）' if P.OFFLINE else '查 EPB 失敗（沒連 VPN？）'
+        report_failure(day, f'{why}：{str(error).splitlines()[0][:200]}')
         raise
     F.report_unmatched(f'SA Care {day}', [(F.LOC2S.get(loc, loc), *rest) for loc, *rest in unmatched])
     if '--dry' in sys.argv:

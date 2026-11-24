@@ -17,7 +17,7 @@ import pandas as pd
 CACHE = Path(os.environ.get('EXPORT_CACHE') or Path.home() / '工具中心' / '匯入' / 'EPB匯出') / '_cache'
 NEED = ['單據日期', '單據代碼', '交易類型', '門市代碼', '員工代碼', '存貨代碼', '名稱', '數量', '單位成本',
         '淨銷售金額(未稅)', '淨銷售稅額', '類別1代碼', '類別2代碼', '類別3代碼', '類別4代碼', '類別5代碼',
-        '類別6代碼', '品牌代碼']
+        '類別6代碼', '品牌代碼', '實際零售單價']
 
 
 def _read(path):
@@ -25,7 +25,7 @@ def _read(path):
     path = Path(path)
     CACHE.mkdir(parents=True, exist_ok=True)
     st = path.stat()
-    cache = CACHE / f'{path.stem}__{st.st_size}_{int(st.st_mtime)}.csv'     # 換了同名新檔（大小／時間不同）就重建
+    cache = CACHE / f'{path.stem}__{st.st_size}_{int(st.st_mtime)}_v2.csv'  # 換了同名新檔就重建；v2＝NEED 加了實際零售單價
     if cache.exists():
         return pd.read_csv(cache, dtype=str, keep_default_na=False)
     ws = openpyxl.load_workbook(path, read_only=True).worksheets[0]

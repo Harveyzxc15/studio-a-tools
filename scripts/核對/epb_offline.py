@@ -96,11 +96,30 @@ def _db():
         'cat4_id': txt('類別4代碼'), 'cat5_id': txt('類別5代碼'), 'cat6_id': txt('類別6代碼'),
         'brand_id': txt('品牌代碼'),
     })
+    df['loc_id'] = df['shop_id']                           # 日報舊換新用 poslinev_bi.loc_id
     con = sqlite3.connect(':memory:', check_same_thread=False)
     con.execute('PRAGMA case_sensitive_like = ON')          # Oracle 的 LIKE 分大小寫
     df.to_sql('poslinev_bi', con, index=False)
     con.execute('CREATE INDEX i1 ON poslinev_bi (doc_date, shop_id)')
     con.execute('CREATE INDEX i2 ON poslinev_bi (doc_id)')
+    # enqsales_bi（目標分配／日報推雲端用）：訂金、退訂、尾款列 enqsales 記商品售價＝實際零售單價×數量
+    # （匯出檔尾款列淨額是 0；11/1～21 北一訂單出貨 439,964 對公司日報一致），實收實退的訂金在 deposit；
+    # 其他列＝淨額＋稅（2026/10 13 店業績 261,048,085 對過，auto-memory epb_gui_export_source）。
+    # 匯出檔沒有 cust_id（排除客戶清單無效）、std_cost（AC+ 毛利做不出來）。
+    gj = df['trans_type'].isin(['G', 'J'])
+    ghj = df['trans_type'].isin(['G', 'H', 'J'])
+    full = df['line_total_net'] + df['line_tax']
+    enq = df[['org_id', 'doc_id', 'doc_date', 'trans_type', 'stk_id', 'name', 'stk_qty', 'cat1_id', 'cat2_id',
+              'cat3_id', 'cat4_id', 'cat5_id', 'cat6_id', 'brand_id']].assign(
+        loc_id=df['shop_id'], app_code='POSN', cust_id=None,
+        line_total_aftdisc=full.where(~ghj, pd.to_numeric(raw['實際零售單價'], errors='coerce').fillna(0.0).values
+                                      * df['stk_qty']),
+        deposit=full.where(gj, 0.0))
+    enq['stk_qty'] = df['stk_qty'].where(~gj, 0.0)     # 訂金／退訂沒有台數（匯出檔有帶，會跟尾款重複算）
+    enq.to_sql('enqsales_bi', con, index=False)
+    con.execute('CREATE INDEX i3 ON enqsales_bi (doc_date, loc_id)')
+    # bipos_view_bi 只給日報 SA Care 數量用（qty、vip_id）；毛利要的 unit_price／unit_cost 匯出檔沒有
+    con.execute('CREATE VIEW bipos_view_bi AS SELECT *, stk_qty AS qty, NULL AS vip_id FROM enqsales_bi')
     _state['db'] = con
     return con
 
@@ -122,11 +141,30 @@ def epb(sql, max_rows=10000):
         with _lock:                                    # files()／missing_days 也共用 _state
             check_covered(min(dates), hi, shops)
     q = _TO_CHAR.sub(r'substr(\1,1,10)', _TO_DATE.sub(r"'\1'", sql))
+    q = re.sub(r'\bnvl\(', 'coalesce(', q, flags=re.I)
     with _lock:
         cur = _db().execute(q)
         cols = [c[0].split('.')[-1].upper() for c in cur.description]
         rows = cur.fetchmany(max_rows)
     return [{k: '' if v is None else str(v) for k, v in zip(cols, r)} for r in rows]
+
+
+def run_epb_df(sql):
+    """目標分配_填業績.run_epb 的替身：回 DataFrame（大寫欄名、字串值）；沒資料回 None，同原本。"""
+    rows = epb(sql, max_rows=10 ** 9)
+    return pd.DataFrame(rows, dtype=str) if rows else None
+
+
+def covered_until():
+    """13 店都連續涵蓋到的最後一天(date)。"""
+    with _lock:
+        cov = X.coverage(files())
+    return min(cov.get(s, dt.date(2000, 1, 1)) for s in ALL)
+
+
+def clip_end(d2):
+    """「不含」的迄日 'YYYY-MM-DD' → 不超過匯出檔涵蓋的隔天（進行中的月份只算到最後匯出的那天）。"""
+    return min(str(d2)[:10], (covered_until() + dt.timedelta(days=1)).isoformat())
 
 
 def _patch_engine(eng):
