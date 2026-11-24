@@ -11,6 +11,8 @@
       python3 庫存追蹤_推雲端.py --poll     # 雲端有人按「刷新」或加品項才推（launchd 每 2 分鐘跑）
       python3 庫存追蹤_推雲端.py --dry-run  # 只查不推，印出結果
       HUB_URL=http://127.0.0.1:5050 python3 庫存追蹤_推雲端.py      # 推本機測試站
+匯出檔模式（mini launchd 設 EPB_OFFLINE=1，2026-11-24）：不連 EPB，銷量改讀 ~/工具中心/匯入/EPB匯出 的手動匯出檔，
+  只算到匯出檔涵蓋的最後一天；匯出檔沒有庫存，不推庫存（雲端顯示 —）；品名取匯出檔，沒賣過的代碼品名留空、不當成打錯
 備援機（筆電 launchd 設 SYNC_STANDBY=1）：刷新請求掛滿 3 分鐘、mini 都沒推才接手
 Token：EPB_PUSH_TOKEN 或 ~/.config/studioa/epb_push_token（與 EPB 實績推送共用）
 """
@@ -22,6 +24,11 @@ JAVA = '/Library/Java/JavaVirtualMachines/jdk1.8.0_251.jdk/Contents/Home/bin/jav
 LIB = os.path.expanduser('~/工具中心/lib')          # EPBReportQuery.class（不放 Desktop：launchd 讀不到）
 EPB_CP = f'{LIB}:/Library/EPBrowser/EPB/Shell/shell.jar:/Library/EPBrowser/EPB/Shell/lib/*'
 # 13 店（與 sa_north_hub/stores.py 同一份）；mini 上沒有 git，自含一份免得 import 不到
+OFFLINE = os.environ.get('EPB_OFFLINE') == '1'
+if OFFLINE:
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), '核對'))
+    import epb_offline as O
+    O._guard()                          # 任何 EPB Java 橋接子程序都擋掉
 STORES = ['004', '005', '046', '024', '054', '057', '068', '063', '025', '050', '009', '055', '064']
 
 
@@ -67,6 +74,8 @@ def standby_ready(pending):
 
 
 def run_sql(sql, max_rows=50000):
+    if OFFLINE:                         # 同一句 SQL 在匯出檔建的 SQLite 上跑，回傳格式一樣
+        return O.epb(sql, max_rows)
     r = subprocess.run([JAVA, '-cp', EPB_CP, 'EPBReportQuery', '/Library/EPBrowser', sql, str(max_rows)],
                        capture_output=True, text=True, cwd=LIB, timeout=600)
     if 'MAX_ROWS_REACHED' in r.stderr:
@@ -82,15 +91,19 @@ def in_list(values):
 
 
 def fetch(codes, today):
+    if OFFLINE:
+        today = min(today, O.covered_until())
     d1 = today.replace(day=1)
     tw = today - timedelta(days=(today.weekday() + 1) % 7)   # 週＝週日～週六
     lw, lw_end = tw - timedelta(days=7), tw - timedelta(days=1)
     since = min(d1, lw)
     ids = in_list(codes)
     out = {c: {'name': '', 'stock': {}, 'mtd': {}, 'lw': {}, 'tw': {}} for c in codes}
-    for r in run_sql(f'SELECT stk_id, name FROM stkmas WHERE stk_id IN {ids}'):
+    names = (f'SELECT stk_id, MAX(name) name FROM poslinev_bi WHERE stk_id IN {ids} GROUP BY stk_id' if OFFLINE
+             else f'SELECT stk_id, name FROM stkmas WHERE stk_id IN {ids}')
+    for r in run_sql(names):
         out[r['STK_ID']]['name'] = r['NAME'].lstrip('@')
-    for r in run_sql(f'SELECT store_id, stk_id, SUM(stk_qty) q FROM storedtl WHERE stk_id IN {ids}'
+    for r in [] if OFFLINE else run_sql(f'SELECT store_id, stk_id, SUM(stk_qty) q FROM storedtl WHERE stk_id IN {ids}'
                      f" AND store_id IN {in_list('SA' + s for s in STORES)} GROUP BY store_id, stk_id"):
         q = int(float(r['Q'] or 0))
         if q:
@@ -109,16 +122,28 @@ def fetch(codes, today):
             q = int(float(r[key.upper()] or 0))
             if q:
                 out[r['STK_ID']][key][store] = q
-    missing = [c for c in codes if not out[c]['name']]
+    missing = [] if OFFLINE else [c for c in codes if not out[c]['name']]
     for c in missing:                              # 主檔查無＝代碼打錯，不推空殼
         del out[c]
     return {'range': {'mtd': [str(d1), str(today)], 'lw': [str(lw), str(lw_end)], 'tw': [str(tw), str(today)]},
-            'codes': out, 'missing': missing}
+            'codes': out, 'missing': missing, **({'no_stock': True} if OFFLINE else {})}
+
+
+def epb_up():
+    """EPB 連得到嗎（TCP 測一下，不到一秒）；VPN 斷了就不查，旗標留著，連上那一輪再推，不會每 2 分鐘記一次失敗。"""
+    import socket
+    try:
+        with socket.create_connection(('192.168.1.177', 8080), timeout=1.5):
+            return True
+    except OSError:
+        return False
 
 
 def main():
     pending = call('/api/stock-watch/pending')
     if '--poll' in sys.argv and not standby_ready(pending.get('pending')):
+        return
+    if '--poll' in sys.argv and not OFFLINE and not epb_up():
         return
     codes = pending.get('codes') or []
     body = fetch(codes, date.today()) if codes else {'range': None, 'codes': {}, 'missing': []}
