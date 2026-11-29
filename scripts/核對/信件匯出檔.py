@@ -4,7 +4,7 @@
 mini 排程 com.bob.epb-mail-import 每 10 分鐘：先跑 mail_archive.py --imap 備份收件匣，再跑這支。
 - 只看白名單寄件人（~/.config/studioa/epb_export_senders.txt，一行一個 email；檔案空的就什麼都不做）
 - 只看近 3 天備份的信、只取 .xlsx 附件；不讀信件內文
-- 收到後用 Bob 公司信箱回信給寄件人（SMTP 465）說明收到哪些、能不能用；同一個檔（內容雜湊）只處理一次；不能用的檔（不是匯出檔、缺欄位、有篩選、單據日期看不懂）不放進去，Discord 說原因
+- 收到後用 Bob 公司信箱回信給寄件人（SMTP 465，密件副本給 Bob 自己）說明收到哪些、能不能用；同一個檔（內容雜湊）只處理一次；不能用的檔（不是匯出檔、缺欄位、有篩選、單據日期看不懂）不放進去，Discord 說原因
 --dry 只印不推、不搬檔。
 """
 import datetime as dt
@@ -146,7 +146,8 @@ def send_reply(rec, body):
         pass
     with smtplib.SMTP_SSL(env['work_HOST'], 465, timeout=30, context=ctx) as s:
         s.login(env['work_USER'], env['work_PASSWORD'])
-        s.send_message(m)
+        # 密件副本給 Bob 自己：筆電郵件 App 是 POP、寄件備份只在本機，SMTP 寄的信不會出現在寄件備份（2026-11-29）
+        s.send_message(m, to_addrs=[rec['sender'], env['work_USER']])
 
 
 def message(good, bad):
