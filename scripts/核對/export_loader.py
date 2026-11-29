@@ -93,8 +93,10 @@ def meta(path):
     out = {}
     for r in ws.iter_rows(max_row=15, values_only=True):
         v = [x for x in r if x not in (None, '')]
-        if v and len(v) < 6 and v[0] in ('單據日期', '地點代碼', '導出時間'):      # 表頭列第一欄也叫單據日期
-            out[v[0]] = str(v[-1]).strip()
+        # 門市代碼 IN＝地點代碼 IN（2026-11-29 Yuni 用門市代碼篩，11/28 13 店列數／金額跟地點代碼版全等）
+        key = '地點代碼' if v and v[0] == '門市代碼' else (v[0] if v else None)
+        if v and len(v) < 6 and key in ('單據日期', '地點代碼', '導出時間') and key not in out:   # 表頭列第一欄也叫單據日期
+            out[key] = str(v[-1]).strip()
         elif 3 <= len(v) < 6:                     # 其他篩選條件列（例：類別1代碼 IN …）→ 只匯了部分品項
             out.setdefault('其他條件', []).append(str(v[0]).strip())
         elif len(v) >= 20:
