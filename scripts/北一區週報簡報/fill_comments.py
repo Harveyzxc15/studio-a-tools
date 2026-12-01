@@ -43,6 +43,9 @@ def main():
     pdf = work / (deck.stem + '.pdf')
     # 匯出前再核對一次做完的簡報（使用者可能手改過）：日期類、公式錯誤、週次；有 ❌ 不匯出
     P = period_of(a.label)
+    if state.get('mtd_end'):                      # build_deck --mtd-end：月累積迄日跟週六不同
+        P.mtd_end = date.fromisoformat(state['mtd_end'])
+        P.pm_full = state.get('pm_full', False)
     bad = b.verify_and_report(P, json.loads(b.kn('dump', deck)), work)
     if bad and not a.skip_check:
         raise SystemExit(f'❌ 簡報核對有 {len(bad)} 項不符（見 {work / "簡報核對.md"}），修正後再跑；確認是誤判加 --skip-check')

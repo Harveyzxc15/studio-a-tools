@@ -13,7 +13,7 @@
                       ＋ 來客數（週報產生器的 ShopperTrak 人流）＋ 銷售人數（排班系統）
   重點項目進度        週報產生器 Excel「重點項目進度」；Mac mini M4 直查 EPB
   MySetup             Apple Personal Setup 信件（warranty_report_all.scan_mysetup）＋週報 Excel 服務費
-  3PP 搭售統計        dss_rebuild_from_epb（EPB 重建 DSS 3PP）
+  3PP 搭售統計        DSS 3PP 店報表匯出檔（排程存在 輸出/DSS3PP/週報用/；缺檔就停下提示，不用 EPB 重算）
   維修 營收／圖表      repair_report（EPB）
   手填（黃底）         維修預約、CSAT —— 來源是週二才寄的維修週報
   AppleCare 加保表     Google 試算表「各區搭售率／2026y AC+ 搭售」（讀不到才黃底手填）
@@ -38,9 +38,9 @@ from io import BytesIO
 from pathlib import Path
 
 import openpyxl
-import pandas as pd
 
 HERE = Path(__file__).resolve().parent
+DSS3PP_DIR = Path.home() / '工具中心' / '輸出' / 'DSS3PP' / '週報用'
 SCRIPTS = HERE.parent
 sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(SCRIPTS / '排班系統'))
@@ -138,11 +138,27 @@ class Period:
         self.m_start = wk_end.replace(day=1)
         self.days_in_month = calendar.monthrange(wk_end.year, wk_end.month)[1]
         self.month_end = wk_end.day == self.days_in_month   # 週六剛好是月底＝整月版週報（比照 W01 9 月版）
+        self.mtd_end = wk_end      # 月累積迄日；--mtd-end 可延到月底（本週仍是週日～週六）
+        self.pm_full = False       # True＝「上月同期」改用上月整月（--pm-full-month）
         fy, q, wk = eng.fy_week(wk_end)
         self.fy, self.q, self.wk = fy, q, wk
         self.label = R['label_fmt'].format(q=q, wk=wk)   # 北一 Q1W03／北二 Q1W3
         self.qtag = f'{fy % 100}Q{q}'                 # 27Q1
         self.full = f'{fy % 100}Q{q}W{wk:02d}'        # 27Q1W03（資料夾、檔名用）
+
+    def mtd_periods(self, rr):
+        """repair_report.calc_periods 的期間，月累積／上月／去年同期／年累積改依 mtd_end、pm_full。"""
+        pr = rr.calc_periods(self.wk_end)
+        if self.mtd_end == self.wk_end and not self.pm_full:
+            return pr
+        e = self.mtd_end
+        lm_end = self.m_start - timedelta(days=1)
+        lm = (lm_end.replace(day=1), lm_end if self.pm_full else lm_end.replace(day=min(e.day, lm_end.day)))
+        ly_last = calendar.monthrange(e.year - 1, e.month)[1]
+        ly = date(e.year - 1, e.month, min(e.day, ly_last))
+        pr.update({'本月累積': (self.m_start, e), '上月同期': lm, '去年同期': (ly.replace(day=1), ly),
+                   '今年累積': (date(e.year, 1, 1), e), '去年累積': (date(e.year - 1, 1, 1), ly)})
+        return pr
 
 
 # ═════════════════════════ 週報產生器 Excel ═════════════════════════
@@ -469,20 +485,7 @@ def headcount_sales(xlsx_calc):
     return n, 0
 
 
-# ═════════════════════════ 3PP（EPB 重建 DSS） ═════════════════════════
-def threepp(start, end):
-    import dss_rebuild_from_epb as m
-    lines, occ = m.pull(start.isoformat(), end.isoformat(), m.REGIONS[R['dept']])
-    d = m.label(lines, occ)
-    d['q'] = pd.to_numeric(d.STK_QTY)
-    p = d.pivot_table(index='SHOP_ID', columns='type_name', values='q', aggfunc='sum').fillna(0)
-    out = {}
-    for code, name, _ in STORES:
-        out[name] = {dn: tuple(float(p.loc[code].get(f'{k}{t}', 0)) if code in p.index else 0.0
-                               for t in ('搭售', '配件', '零搭售')) for k, dn in DEVICES}
-    return out
-
-
+# ═════════════════════════ 3PP（DSS 匯出檔） ═════════════════════════
 def threepp_dss(path):
     """使用者從 DSS 匯出的「3PP搭售率報表」（3PP_aggregate_rptD，密碼 SA1469）：
     有些零搭售排除只有 DSS 才有，給了這個檔就以它為準。"""
@@ -537,7 +540,7 @@ def key_item_units(P, cond):
       from poslinev_bi l join stkmas s on s.stk_id=l.stk_id
       where l.org_id='01' and {cond}
         and l.doc_date>=TO_DATE('{P.m_start}','yyyy-mm-dd')
-        and l.doc_date<TO_DATE('{P.wk_end + timedelta(days=1)}','yyyy-mm-dd')
+        and l.doc_date<TO_DATE('{P.mtd_end + timedelta(days=1)}','yyyy-mm-dd')
         and l.shop_id in ({','.join(repr(s[0]) for s in STORES)})
       group by l.shop_id"""
     df = epb(sql)
@@ -556,7 +559,7 @@ def applecare(P):
     """{維修點代碼: ((本週, 本月累積, 上月同期 的符合加保數量), (同三期 AC+ 數量))}。"""
     import gspread
     import repair_report as rr
-    pr = rr.calc_periods(P.wk_end)
+    pr = P.mtd_periods(rr)
     periods = [pr['本週'], pr['本月累積'], pr['上月同期']]
     sh = gspread.service_account(filename=str(AC_KEY)).open_by_key(AC_SHEET[0])
     rows = next(w for w in sh.worksheets() if w.id == AC_SHEET[1]).get_all_values()
@@ -588,11 +591,11 @@ def applecare(P):
 
 def repair(P):
     import repair_report as rr
-    periods = rr.calc_periods(P.wk_end)
+    periods = P.mtd_periods(rr)
     res = rr.parse_results(rr.run_epb(rr.build_sql(periods)), periods)
     # 圖表：去年 1 月起每月 ＋ 本月按週（月初~第一個週六為 W1）
     # 整月版週報（P.month_end）：當月畫成整月一根，不分週
-    month_end = P.month_end
+    month_end = P.month_end or P.mtd_end.day == P.days_in_month   # 月累積到月底：當月一根
     months = []
     y, mth = P.wk_end.year - 1, 1
     while (y, mth) < (P.wk_end.year, P.wk_end.month) or (month_end and (y, mth) == (P.wk_end.year, P.wk_end.month)):
@@ -746,8 +749,9 @@ def xround(x):
 
 def title_3pp(P, old):
     """3PP 頁標題：平常寫週次（Q1W05／北二 2027 Q1W5），整月版寫月份（10月／北二 2026 10月）。"""
-    core = f'{P.wk_end.month}月' if P.month_end else P.label
-    year = P.wk_end.year if P.month_end else P.fy
+    whole = P.month_end or P.mtd_end.day == P.days_in_month     # 月累積到月底（--mtd-end）也算整月版
+    core = f'{P.wk_end.month}月' if whole else P.label
+    year = P.wk_end.year if whole else P.fy
     prefix = (f'{year} ' if re.match(r'\s*\d{4} ', old) else '') + f'{core} '
     return re.sub(r'^.*?(?=3PP搭售統計)', prefix, old, count=1)
 
@@ -905,13 +909,13 @@ def build_ops(P, D, data, chart_files):
     ops.set(s, t, 0, 5, off)
     ops.set(s, t, 1, 0, f'Date : {P.wk_start:%m/%d}～{P.wk_end:%m/%d}')
     ops.set(s, t, 1, 6, P.days_in_month)
-    ops.set(s, t, 2, 6, f'{P.wk_end.day / P.days_in_month:.2%}')
+    ops.set(s, t, 2, 6, f'{P.mtd_end.day / P.days_in_month:.2%}')
     # 同頁的小表（10月／31、日期／24、應達成率＝B2÷B1）：北二區的應達成率格是引用它的公式，要一起更新
     for _, th in D.tables(lambda x, xs: xs['i'] == s['i'] and x['rows'] == 3 and cell(x, 1, 0) == '日期'
                           and cell(x, 2, 0) == '應達成率'):
         ops.set(s, th, 0, 0, f'{P.wk_end.month}月')
         ops.set(s, th, 0, 1, P.days_in_month)
-        ops.set(s, th, 1, 1, P.wk_end.day)
+        ops.set(s, th, 1, 1, P.mtd_end.day)
     for r, vals in data['summary'].items():
         for k, v in enumerate(vals):
             # 兩區一律照門市週報 Excel 的算法（2026-10-19 使用者指定統一用北一區算法）：
@@ -939,8 +943,8 @@ def build_ops(P, D, data, chart_files):
             ops.set(s, t, r, c, data['arpedia'][lab][name])
     hdr = [cell(t, 0, c) for c in range(t['cols'])]
     k = hdr.index('應達成率')
-    ops.set(s, t, 2, k, P.wk_end.day / P.days_in_month, force=True)
-    ops.set(s, t, 3, k, P.wk_end.timetuple().tm_yday / (366 if calendar.isleap(P.wk_end.year) else 365), force=True)
+    ops.set(s, t, 2, k, P.mtd_end.day / P.days_in_month, force=True)
+    ops.set(s, t, 3, k, P.mtd_end.timetuple().tm_yday / (366 if calendar.isleap(P.mtd_end.year) else 365), force=True)
     s, t = D.opt(lambda t, s: cell(t, 0, 0) == '重點項目' and store_key(cell(t, 0, 1)), '重點項目（本月）')
     if t:
         cols = {store_key(cell(t, 0, c)): c for c in range(1, t['cols']) if store_key(cell(t, 0, c))}
@@ -951,7 +955,7 @@ def build_ops(P, D, data, chart_files):
             for name, c in cols.items():
                 ops.set(s, t, r, c, got[name] if got else '', bg=None if got else YELLOW)
             if '應達成率' in hdr:
-                ops.set(s, t, r, hdr.index('應達成率'), P.wk_end.day / P.days_in_month, force=True)
+                ops.set(s, t, r, hdr.index('應達成率'), P.mtd_end.day / P.days_in_month, force=True)
             if not got:
                 warn(f'重點項目「{item}」沒有自動算法，已標黃底請手填（要自動化請在 KEY_ITEMS 加條件）')
 
@@ -1221,10 +1225,18 @@ def main():
     ap.add_argument('--xlsx', help='沿用已產生的週報 Excel')
     ap.add_argument('--force', action='store_true', help='目標 .key 已存在也覆蓋')
     ap.add_argument('--3pp', dest='tpp', help='本週 3PP 用 DSS 匯出的 3PP_aggregate_rptD 檔（零搭售排除以 DSS 為準）')
+    ap.add_argument('--mtd-end', type=date.fromisoformat, help='月累積迄日（例：2026-11-30 讓月累積到月底；本週不變）')
+    ap.add_argument('--pm-full-month', action='store_true', help='「上月同期」改用上月整月')
+    ap.add_argument('--dss-mtd', help='業績總表的本月累積／上月欄改用這份門市週報 Excel（當週欄仍用週日那封信）')
     a = ap.parse_args()
     configure(a.region)
 
     P = Period(a.wk_end or last_saturday(date.today()))
+    if a.mtd_end:
+        P.mtd_end = a.mtd_end
+    P.pm_full = a.pm_full_month
+    if P.mtd_end != P.wk_end or P.pm_full:
+        log(f'月累積 {P.m_start}～{P.mtd_end}；上月同期{"＝上月整月" if P.pm_full else "＝同日數"}')
     # 指定 --out-dir（測試）時，中間檔與狀態也放在那裡，不覆寫正式輸出資料夾、不寫評語學習紀錄
     work = (a.out_dir / P.full) if a.out_dir else OUT_BASE / P.full
     work.mkdir(parents=True, exist_ok=True)
@@ -1257,20 +1269,31 @@ def main():
         data['people'] = headcount_sales(xlsx_calc)
         R['headcount_fallback'] = True
     dwb = dss_store_report(P)
-    data['summary'] = summary_table(dwb, *data['people'],
-                                    {1: X['traffic_week'], 2: X['traffic_mtd'], 3: X['traffic_pm_same']})
-    log('3PP 重建（本週、上週）…')
-    # 沒給 --3pp 時，用每週一 13:00 排程（3PP搭售率_推雲端.py）存好的本週 DSS 檔
-    auto = Path.home() / '工具中心' / '輸出' / 'DSS3PP' / '週報用' / \
-        f'3PP_aggregate_rptD_{REGION}_{P.wk_start:%Y%m%d}-{P.wk_end:%Y%m%d}.xlsx'
-    if not a.tpp and auto.exists():
-        a.tpp = str(auto)
-    if a.tpp:
-        log(f'本週 3PP 用 DSS 匯出檔：{Path(a.tpp).name}')
-        data['3pp_week'] = threepp_dss(a.tpp)
-    else:
-        data['3pp_week'] = threepp(P.wk_start, P.wk_end)
-    data['3pp_pweek'] = threepp(P.pw_start, P.pw_end)
+    traffic = {1: X['traffic_week'], 2: X['traffic_mtd'], 3: X['traffic_pm_same']}
+    data['summary'] = summary_table(dwb, *data['people'], traffic)
+    if a.dss_mtd:
+        sm = summary_table(openpyxl.load_workbook(a.dss_mtd, data_only=False), *data['people'], traffic)
+        data['summary'] = {r: [v[0]] + sm[r][1:] for r, v in data['summary'].items()}
+        log(f'業績總表 本月累積／上月：{Path(a.dss_mtd).name}')
+    elif P.mtd_end != P.wk_end or P.pm_full:
+        warn(f'業績總表的本月累積／上月同期仍是門市週報信件的期間（到 {P.wk_end:%m/%d}），要跟其他頁一致請給 --dss-mtd')
+    # 3PP 一律用 DSS「3PP搭售率報表（店）」匯出檔（每週一 13:00 排程 3PP搭售率_推雲端.py 自動存）；
+    # 找不到就停下來提示，不改用 EPB 依 DSS 規則重算（使用者 2026-12-01 指定）
+    def dss3pp(s, e, what):
+        p = DSS3PP_DIR / f'3PP_aggregate_rptD_{REGION}_{s:%Y%m%d}-{e:%Y%m%d}.xlsx'
+        if not p.exists():
+            raise SystemExit(f'❌ 找不到 DSS 3PP 店報表（{what} {s:%m/%d}～{e:%m/%d}）：{p}\n'
+                             f'   請在 DSS「3PP搭售率報表（店）」選{REGION}、{s}～{e} 匯出，存成上面這個檔名後重跑'
+                             f'（本週的檔也可以用 --3pp 指定）。不會改用 EPB 依 DSS 規則重算。')
+        return p
+    if not a.tpp:
+        if P.mtd_end.day == P.days_in_month and not P.month_end:   # 月累積到月底：3PP 頁比照整月版，各店列＝DSS 整月
+            a.tpp = str(dss3pp(P.m_start, P.mtd_end, '整月'))
+        else:
+            a.tpp = str(dss3pp(P.wk_start, P.wk_end, '本週'))
+    log(f'3PP 頁用 DSS 匯出檔：{Path(a.tpp).name}')
+    data['3pp_week'] = threepp_dss(a.tpp)
+    data['3pp_pweek'] = threepp_dss(dss3pp(P.pw_start, P.pw_end, '上週'))
     _, t3 = find_3pp(D)
     tr = next(r for r in range(t3['rows']) if cell(t3, r, 0) == 'Total')
     if cell(t3, tr + 1, 0).replace('ㄧ', '一') != MONTH_ZH[(P.wk_end.month - 2) % 12 + 1]:
@@ -1279,8 +1302,8 @@ def main():
         if data['3pp_month_total']:
             log(f'3PP 新增月份列 {pm_end:%Y-%m}：沿用範本整月版的 Total 列（DSS 整月）')
         else:
-            log(f'3PP 重建（上個月整月 {pm_end:%Y-%m}，新增月份列用）…')
-            data['3pp_month'] = threepp(pm_end.replace(day=1), pm_end)
+            data['3pp_month'] = threepp_dss(dss3pp(pm_end.replace(day=1), pm_end, '上個月整月'))
+            log(f'3PP 新增月份列 {pm_end:%Y-%m}：DSS 整月檔')
     data['mysetup'] = mysetup(P)
     data['key_items'] = {}
     for _, tk in D.tables(lambda t, s: cell(t, 0, 0) == '重點項目' and store_key(cell(t, 0, 1))):
@@ -1350,7 +1373,7 @@ def main():
     if R['headcount'] != 'schedule' or R.get('headcount_fallback'):
         manual.insert(0, '業績總表「本週銷售人數」（暫填本週有銷售的人數）')
     state = {'region': REGION, 'label': P.full, 'deck': str(target), 'material': str(mat), 'xlsx': str(xlsx),
-             'stores': NAMES, 'wk_end': P.wk_end.isoformat(), '3pp_source': 'DSS' if a.tpp else 'EPB', 'warnings': WARN, 'manual': manual, 'check': check}
+             'stores': NAMES, 'wk_end': P.wk_end.isoformat(), 'mtd_end': P.mtd_end.isoformat(), 'pm_full': P.pm_full, '3pp_source': 'DSS' if a.tpp else 'EPB', 'warnings': WARN, 'manual': manual, 'check': check}
     (work / 'state.json').write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding='utf-8')
     log(f'✅ 簡報數字完成：{target}')
     log(f'   評語素材：{mat}')

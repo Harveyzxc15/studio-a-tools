@@ -59,8 +59,9 @@ def verify(dump, P, ops=None, label=None):
     res = []
     slides = {s['i']: s for s in dump}
     shown_slides = [s for s in dump if not s.get('skipped')]
-    month = P.wk_end.day / P.days_in_month
-    year = P.wk_end.timetuple().tm_yday / (366 if calendar.isleap(P.wk_end.year) else 365)
+    e = getattr(P, 'mtd_end', P.wk_end)           # 月累積迄日（--mtd-end 延到月底時跟週六不同）
+    month = e.day / P.days_in_month
+    year = e.timetuple().tm_yday / (366 if calendar.isleap(e.year) else 365)
     n_dates = 0
 
     # 1. 回讀
@@ -103,7 +104,7 @@ def verify(dump, P, ops=None, label=None):
                             n_dates += 1
             if R == 3 and C >= 2 and _cell(t, 1, 0) == '日期' and _cell(t, 2, 0) == '應達成率':
                 _expect(res, pg, _cell(t, 0, 1), P.days_in_month, '小表 天數')
-                _expect(res, pg, _cell(t, 1, 1), P.wk_end.day, '小表 日期')
+                _expect(res, pg, _cell(t, 1, 1), e.day, '小表 日期')
                 _expect(res, pg, _cell(t, 2, 1), month, '小表 應達成率')
                 n_dates += 3
             hdr = [_cell(t, 0, c) for c in range(C)]

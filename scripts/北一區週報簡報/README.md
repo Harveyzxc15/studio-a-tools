@@ -45,7 +45,7 @@ python3 fill_comments.py 27Q1W03 --pdf-only # 手改簡報後只重新匯出 PDF
 | 業績總表 | dss@ 每週日 04:05 寄的「北一區門市週報_YYYYMMDD」附件，照其『週報』分頁公式重算；來客數＝週報產生器人流；本週銷售人數＝排班系統（本週有排任何格子的人，羅東維修除外），休假固定 0 |
 | 重點項目進度 | 週報產生器 Excel「重點項目進度」（AC+ 佔比自己用分子分母算）；Mac mini M4＝EPB 本月 cat3=3001 品名含 MAC MINI M4 |
 | MySetup | `warranty_report_all.scan_mysetup`（Personal Setup 信）；主機總數、服務費＝週報 Excel「本週其他細項」 |
-| 3PP 搭售統計 | `dss_rebuild_from_epb`；每月第一週自動在 Total 下插上個月整月列 |
+| 3PP 搭售統計 | DSS「3PP搭售率報表（店）」匯出檔（每週一 13:00 排程存到 `輸出/DSS3PP/週報用/`）；本週、上週、上月整月缺檔就停下提示，不用 EPB 重算；每月第一週自動在 Total 下插上個月整月列 |
 | 維修營收表、圖 | `repair_report`（EPB 士林 110、羅東 121） |
 | **黃底手填** | 維修中心預約、CSAT —— 來源是週二才寄的維修週報（Mike 的 ASP 週報、士林維修週報） |
 | **AppleCare 加保表** | 自動讀 Google 試算表「各區搭售率」分頁「2026y AC+ 搭售」（服務帳號 forecast-service-account.json）；讀不到才清空黃底手填 |
