@@ -1,0 +1,18 @@
+{
+  "manifest_version": 3,
+  "name": "2027 預算即時面板（STUDIO A 北區）",
+  "version": "1.2.0",
+  "description": "在 2027 年度預算網站上即時顯示各店各主機成長、毛利率、12 月預估比例，並給調整建議與試算。只讀，不寫入網站。",
+  "content_scripts": [
+    {
+      "matches": [
+        "https://budget2027-yiju.hljhlj345.workers.dev/*"
+      ],
+      "js": [
+        "panel.js"
+      ],
+      "run_at": "document_idle",
+      "world": "MAIN"
+    }
+  ]
+}
