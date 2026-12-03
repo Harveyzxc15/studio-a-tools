@@ -28,7 +28,7 @@ ACTUAL = {'零售營業額': ['retail'], '訂金': ['deposit'], '3PP營業額': 
           '成交筆數': ['txn'], '舊換新台數': ['tradein']}
 # 日報列標籤 → 內網目標欄位（相加）
 TARGET = {'總營業額': ['col1'], 'Apple主機營業額': ['col4'], 'Apple配件營業額': ['col5'], '3PP營業額': ['col6'],
-          '保固營業額': ['col7', 'col23'], '總毛利': ['col8'], 'Apple毛利': ['col9'], '3PP毛利': ['col10'],
+          '保固營業額': ['col7', 'col23'], '總毛利': ['col8'], 'Apple毛利': ['col9', 'col29'], '3PP毛利': ['col10'],
           'CPU台數': ['col12', 'col13'], 'CPU保固套數': ['col19', 'col20'], 'iPad台數': ['col14'],
           'iPad保固套數': ['col25', 'col15'], 'iPhone台數': ['col16'], 'iPhone保固套數': ['col26', 'col17'],
           'Watch台數': ['col18'], 'Watch保固套數': ['col27', 'col21'], 'AirPods台數': ['col22'],
