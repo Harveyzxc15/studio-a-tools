@@ -48,11 +48,12 @@ DAILY_REGION = re.compile(r'^北[一二]區_北[一二]區日報_(\d{8})\.xlsx$'
 DAILY_SENDERS = ('bob.yu@studioa.com.tw', 'yuni.wang@studioa.com.tw')
 DAILY_OTHER = re.compile(r'^([\u4e00-\u9fff]{1,4}區)_\1日報_(\d{8})\.xlsx$')   # 其他區主管的區日報（選題範例）
 DAILY_KEEP_DAYS = 21
+DAILY_MUSIC = re.compile(r'^dailyMusicReport_(\d{8})\.xlsx$')     # DSS 每日門市音頻金額報表（盲測喇叭年度題）
 
 
 def save_daily(fn, sender, data):
     """門市日報 → 日報附件/日期/檔名；Bob／Yuni 寄的區日報 → 日報附件/日期/寄出_檔名。"""
-    m = DAILY_STORE.match(fn)
+    m = DAILY_STORE.match(fn) or DAILY_MUSIC.match(fn)
     name = fn
     if not m:
         m = DAILY_REGION.match(fn)
@@ -137,7 +138,7 @@ def save(raw, received, src, sender=None, sender_name=None, subject=None):
         fn = part.get_filename()
         if fn:
             files.append(fn)
-            if fn.lower().endswith('.xlsx') and '日報_' in fn:
+            if fn.lower().endswith('.xlsx') and ('日報_' in fn or DAILY_MUSIC.match(fn)):
                 try:
                     save_daily(fn, sender, part.get_payload(decode=True) or b'')
                 except Exception:

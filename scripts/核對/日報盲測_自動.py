@@ -34,6 +34,7 @@ import openpyxl                      # noqa: E402
 import daily_facts as DF             # noqa: E402
 import factcheck as fc               # noqa: E402
 import 盲測補充 as BX                 # noqa: E402
+import 盲測題材 as TP                 # noqa: E402
 
 OUT_BASE = Path(os.environ.get('BLIND_OUT') or '~/工具中心/輸出/核對').expanduser()   # BLIND_OUT：試跑時另存，不蓋正式結果
 CORPUS = HERE / '語料'
@@ -47,7 +48,7 @@ DEADLINE = dt.time(13, 20)           # 等晚寄的門市信最晚到幾點
 PROFILE = {'北一區': 'daily_n1', '北二區': 'daily_n2'}
 WHO = {'北一區': 'Bob（使用者本人）', '北二區': 'Yuni'}
 CAT_KEYS = [('mac', 'CPU'), ('iphone', 'iPhone'), ('ipad', 'iPad'), ('watch', 'Watch'), ('airpods', 'AirPods')]
-ACPP_TGT = {'CPU': 0.60, 'iPhone': 0.20, 'iPad': 0.45, 'Watch': 0.30, 'AirPods': 0.30}
+ACPP_TGT = {'CPU': 0.55, 'iPhone': 0.25, 'iPad': 0.45, 'Watch': 0.35, 'AirPods': 0.30}   # 2026-12 hub 目標（使用者 12/4 指定）
 STORE_ALIAS = {'新店裕隆城': '裕隆城'}
 
 
@@ -501,6 +502,66 @@ def yoy_facts(day):
     return out
 
 
+CAT4_3PP = {'4009': 'iPhone配件', '4010': 'iPad配件', '4012': '充電器／充電線等通用配件', '4013': '喇叭',
+            '4039': 'Watch配件', '4007': 'CPU配件', '4022': 'iOS通用配件', '4069': 'AirPods配件', '4014': '耳機'}
+
+
+def tpp_yoy_facts(day):
+    """週六：3PP 年累 vs 去年同期（產生器引擎、未加 Care）＋本月 3PP 依類別4 對去年同期（找落後品項）。
+    使用者 2026-11-30：「3PP 一直持續追蹤與去年同期差異和年度成長率，並每週檢討落後品項銷售方式」。
+    類別金額＝poslinev_bi cat3=3003 淨額＋稅（A/E/H、排認證機），合計跟引擎差不到 1%，稿裡寫「約」。"""
+    import week_facts as WF
+    d = dt.date(int(day[:4]), int(day[4:6]), int(day[6:]))
+    ly = d.replace(year=d.year - 1)
+    ytd = {'今年累計': (d.replace(month=1, day=1), d), '去年累計': (ly.replace(month=1, day=1), ly)}
+    cat = {}
+    for per, (a, b) in (('本月', (d.replace(day=1), d)), ('去年同月', (ly.replace(day=1), ly))):
+        for r in _epb_rows(f"SELECT l.shop_id, l.cat4_id, SUM(l.line_total_net+l.line_tax) amt FROM poslinev_bi l "
+                           f"WHERE {_base_cond(a, b)} AND l.cat3_id='3003' GROUP BY l.shop_id, l.cat4_id"):
+            sh, c = _shop(r), str(r.get('CAT4_ID') or '').strip()
+            s = sh[1] if sh else None                 # _shop 回 (區, 店名)
+            if s and c in CAT4_3PP:
+                cat[(s, c, per)] = cat.get((s, c, per), 0.0) + float(r.get('AMT') or 0)
+    out = {}
+    for region in DF.STORES:
+        names = list(DF.STORES[region].values())
+        facts = [f for f in WF.build_range(ytd, region) if '3PP營業額(未加Care)' in f['l']]
+        V = {(f['s'], f['l'].split(' ', 1)[1]): f['v'] for f in facts}
+        L = [f'（3PP 未加 SA Care；年累 {ytd["今年累計"][0]:%m/%d}～{d:%m/%d} vs 去年同一段，週報產生器口徑。'
+             '週六可寫「今年累計 3PP 完成 X 萬，較去年同期成長 X%」，再接本月落後品項與每週檢討的行動）']
+        cells = []
+        for s in [''] + names:
+            a, b = V.get((s, '3PP營業額(未加Care) 今年累計')), V.get((s, '3PP營業額(未加Care) 去年累計'))
+            if a is None or not b:
+                continue
+            g = a / b - 1
+            facts.append(fc.fact(g, 'rate', s, f'{s or region} 3PP(未加Care) 年累較去年成長%', src='週報產生器引擎 build_range 年累'))
+            cells.append(f'{s or region} {a:,.0f}／{b:,.0f}（{g * 100:+.1f}%）')
+        L.append('【3PP 年累】今年累計／去年同期（成長率）：' + '；'.join(cells))
+        src = f'poslinev_bi cat3=3003 依 cat4，{d:%m}/01～{d:%m/%d} 今年 vs 去年'
+        rows = []
+        for c, nm in CAT4_3PP.items():
+            a = sum(cat.get((s, c, '本月'), 0) for s in names)
+            b = sum(cat.get((s, c, '去年同月'), 0) for s in names)
+            if a or b:
+                rows.append((a - b, c, nm, a, b))
+        rows.sort()
+        parts = []
+        for diff, c, nm, a, b in rows:
+            facts.append(fc.fact(abs(diff), 'amt', '', f'{region} {nm}(cat4 {c}) 本月較去年{"減少" if diff < 0 else "增加"}', src=src))
+            parts.append(f'{nm} {a:,.0f}／{b:,.0f}（{diff:+,.0f}' + (f'，{diff / b * 100:+.1f}%）' if b else '）'))
+        L.append('【本月 3PP 依品類】本月／去年同月（差額）：' + '；'.join(parts))
+        for diff, c, nm, a, b in [x for x in rows if x[0] < 0][:3]:      # 落後最多的三個品類，拆到門市
+            st = []
+            for s in names:
+                sd = cat.get((s, c, '本月'), 0) - cat.get((s, c, '去年同月'), 0)
+                facts.append(fc.fact(abs(sd), 'amt', s, f'{s} {nm}(cat4 {c}) 本月較去年{"減少" if sd < 0 else "增加"}', src=src))
+                st.append(f'{s} {sd:+,.0f}')
+            L.append(f'  落後品類 {nm} 各店差額：' + '；'.join(st))
+        out[region] = (facts, '\n'.join(L))
+    return out
+
+
 def sent_d43(day):
     """日報附件/日期/寄出_北X區_北X區日報_日期.xlsx 的 D43 概況文字。回傳 {'北一區': text, '北二區': text}。"""
     out = {}
@@ -757,6 +818,17 @@ def main():
                     tables[r] += '\n\n' + fo[r][1]
         except Exception as e:
             notes.append(f'⚠️ 月重點項目／新品查不到（{type(e).__name__}: {e}）')
+        for label, fn in (('喇叭年度', TP.speaker_facts), ('ARpedia', TP.arpedia_facts),
+                          ('夥伴人數', lambda d: TP.person_facts(d, ACPP_TGT)), ('零搭售', TP.zero_facts),
+                          ('教育價', TP.edu_facts), ('MySetup', TP.mysetup_facts)):
+            try:                               # 2026-12-04 追加題材：查不到只少這題，不影響其他
+                tp = fn(day)
+                for r in regions:
+                    if tp.get(r) and tp[r][1]:
+                        facts[r] += tp[r][0]
+                        tables[r] += '\n\n' + tp[r][1]
+            except Exception as e:
+                notes.append(f'⚠️ {label}數字查不到（{type(e).__name__}: {e}），今天沒有這題')
         try:                                   # SA Care 價目表跟 Google 表同步（週對週引擎用）
             r = subprocess.run([sys.executable, str(SCRIPTS / 'sacare_price_sync.py')], capture_output=True,
                                text=True, timeout=180)
@@ -771,6 +843,15 @@ def main():
                     tables[r] += '\n\n# 週六：本週 vs 上週（A 一定寫週對週）\n' + wk[r][1]
             except Exception as e:
                 notes.append(f'⚠️ 週對週數字查不到（{type(e).__name__}: {e}），今天沒有週對週選項')
+        try:                                   # 週六必寫；平日（2026-12-04 起）可當 B／C
+            sat = dt.date(int(day[:4]), int(day[4:6]), int(day[6:])).weekday() == 5
+            ty = tpp_yoy_facts(day)
+            for r in regions:
+                facts[r] += ty[r][0]
+                tables[r] += ('\n\n# 週六：3PP 年累成長＋本月落後品項（對去年同期）\n' if sat else
+                              '\n\n# 3PP 年累成長＋本月品類對去年同月（平日只當 B／C，不當 A）\n') + ty[r][1]
+        except Exception as e:
+            notes.append(f'⚠️ 3PP 年累／品類去年同期查不到（{type(e).__name__}: {e}）')
         if not day.endswith('01'):
             try:
                 yy = yoy_facts(day)

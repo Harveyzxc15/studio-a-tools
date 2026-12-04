@@ -66,10 +66,10 @@ REGIONS = {
 
 # (key, 顯示名, header色, sub色, 目標%)
 CATS = [
-    ('mac',     'Mac',     '2E75B6', 'BDD7EE', 60),
-    ('iphone',  'iPhone',  'C55A11', 'FCE4D6', 20),
+    ('mac',     'Mac',     '2E75B6', 'BDD7EE', 55),   # 2026-12 hub 目標（12/4 使用者指定）
+    ('iphone',  'iPhone',  'C55A11', 'FCE4D6', 25),
     ('ipad',    'iPad',    '375623', 'E2EFDA', 45),
-    ('watch',   'Watch',   'A50021', 'FFCCCC', 30),
+    ('watch',   'Watch',   'A50021', 'FFCCCC', 35),
     ('airpods', 'AirPods', '7030A0', 'E2CFEE', 30),
 ]
 EDU_CATS = [
